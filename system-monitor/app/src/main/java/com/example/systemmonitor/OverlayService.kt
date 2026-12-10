@@ -104,42 +104,57 @@ class OverlayService : Service() {
     }
 
     private fun readCpuTemperature(): String {
-        return try {
-            val candidates = mutableListOf<Pair<String, File>>()
-            listOf(
-                File("/sys/class/thermal"),
-                File("/sys/devices/virtual/thermal")
-            ).forEach { root ->
-                root.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.forEach { zone ->
-                    val typeFile = File(zone, "type")
-                    val tempFile = File(zone, "temp")
+        data class Candidate(val source: String, val file: File)
+        val candidates = mutableListOf<Candidate>()
+        val scanErrors = mutableListOf<String>()
+        fun addThermal(root: File) {
+            val entries = root.listFiles()
+            if (entries == null) { scanErrors += root.path + ": list inaccessible"; return }
+            entries.filter { it.name.startsWith("thermal_zone") }.forEach { zone ->
+                val typeFile = File(zone, "type")
+                val tempFile = File(zone, "temp")
+                try {
                     if (typeFile.canRead() && tempFile.canRead()) {
                         val type = typeFile.readText().trim().lowercase(Locale.ROOT)
-                        if (listOf("cpu", "soc", "ap", "mtk", "little", "big", "cluster").any { type.contains(it) }) {
-                            candidates += type to tempFile
-                        }
+                        if (listOf("cpu", "soc", "ap", "mtk", "little", "big", "cluster").any { type.contains(it) }) candidates += Candidate("thermal:" + zone.path + " type=" + type, tempFile)
                     }
-                }
+                } catch (e: Exception) { scanErrors += zone.path + ": " + e.javaClass.simpleName }
             }
-            File("/sys/class/hwmon").listFiles()?.forEach { hw ->
-                val chip = File(hw, "name").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                hw.listFiles()?.filter { it.name.matches(Regex("temp[0-9]+_input")) }?.forEach { temp ->
-                    val label = File(hw, temp.name.removeSuffix("_input") + "_label")
-                        .takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                    val identity = "$chip $label"
-                    if (listOf("cpu", "soc", "ap", "mtk", "cluster").any { identity.contains(it) }) {
-                        candidates += identity to temp
+        }
+        try {
+            addThermal(File("/sys/class/thermal"))
+            addThermal(File("/sys/devices/virtual/thermal"))
+            val hwRoot = File("/sys/class/hwmon")
+            val hwmons = hwRoot.listFiles()
+            if (hwmons == null) scanErrors += hwRoot.path + ": list inaccessible"
+            hwmons?.forEach { hw ->
+                try {
+                    val chip = File(hw, "name").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    hw.listFiles()?.filter { it.name.matches(Regex("temp[0-9]+_input")) }?.forEach { temp ->
+                        val label = File(hw, temp.name.removeSuffix("_input") + "_label").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                        val identity = chip + " " + label
+                        if (listOf("cpu", "soc", "ap", "mtk", "cluster").any { identity.contains(it) }) candidates += Candidate("hwmon:" + temp.path + " chip=" + chip + " label=" + label, temp)
                     }
-                }
+                } catch (e: Exception) { scanErrors += hw.path + ": " + e.javaClass.simpleName }
             }
-            val temps = candidates.mapNotNull { (_, file) ->
-                val raw = file.readText().trim().toDoubleOrNull() ?: return@mapNotNull null
-                val celsius = if (raw > 1000) raw / 1000.0 else if (raw > 100) raw / 10.0 else raw
-                celsius.takeIf { it in 0.0..125.0 }
+            val readings = candidates.mapNotNull { candidate ->
+                try {
+                    val rawText = candidate.file.readText().trim()
+                    val raw = rawText.toDoubleOrNull() ?: return@mapNotNull null
+                    val celsius = if (raw > 1000) raw / 1000.0 else if (raw > 100) raw / 10.0 else raw
+                    if (celsius in 0.0..125.0) Triple(candidate, rawText, celsius) else null
+                } catch (e: Exception) { scanErrors += candidate.file.path + ": " + e.javaClass.simpleName; null }
             }
-            val hottest = temps.maxOrNull() ?: return "н/д"
-            String.format(Locale.US, "%.1f°C", hottest)
-        } catch (_: Exception) { "н/д" }
+            val selected = readings.maxByOrNull { it.third }
+            val now = System.currentTimeMillis()
+            val logFile = File(filesDir, "temperature_trace.txt")
+            val lines = readings.map { item -> now.toString() + " | " + item.first.source + " | raw=" + item.second + " | celsius=" + String.format(Locale.US, "%.1f", item.third) }.ifEmpty { listOf(now.toString() + " | NO_MATCH | candidates=" + candidates.size + " | errors=" + scanErrors.joinToString(";")) }
+            try {
+                val previous = if (logFile.exists()) logFile.readLines().takeLast(119) else emptyList()
+                logFile.writeText((previous + lines).joinToString("\n", postfix = "\n"))
+            } catch (_: Exception) { }
+            return selected?.let { String.format(Locale.US, "%.1f°C", it.third) } ?: "н/д"
+        } catch (_: Exception) { return "н/д" }
     }
 
     private fun readCpuFrequency(): String {
