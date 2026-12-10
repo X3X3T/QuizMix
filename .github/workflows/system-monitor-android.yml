@@ -30,7 +30,7 @@ jobs:
       - name: Restore stable signing key
         working-directory: system-monitor
         run: |
-          echo "${{ secrets.SYSTEM_MONITOR_SIGNING_KEY_B64 }}" | base64 --decode > app/systemmonitor-release.jks
+          base64 --decode ci-signing-key.b64 > app/systemmonitor-release.jks
           if [ ! -s app/systemmonitor-release.jks ]; then
             echo "Signing key secret is missing or invalid"
             exit 1
