@@ -27,12 +27,20 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Build debug APK
+      - name: Restore stable signing key
         working-directory: system-monitor
-        run: gradle --no-daemon assembleDebug
+        run: |
+          echo "${{ secrets.SYSTEM_MONITOR_SIGNING_KEY_B64 }}" | base64 --decode > app/systemmonitor-release.jks
+          if [ ! -s app/systemmonitor-release.jks ]; then
+            echo "Signing key secret is missing or invalid"
+            exit 1
+          fi
+      - name: Build signed APK
+        working-directory: system-monitor
+        run: gradle --no-daemon assembleRelease
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SystemMonitor-debug
-          path: system-monitor/app/build/outputs/apk/debug/app-debug.apk
+          name: SystemMonitor-release
+          path: system-monitor/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
