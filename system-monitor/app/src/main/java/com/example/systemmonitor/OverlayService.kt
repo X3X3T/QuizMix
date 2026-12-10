@@ -21,8 +21,6 @@ class OverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var windowManager: WindowManager
     private var panel: TextView? = null
-    private var previousTotal = 0L
-    private var previousIdle = 0L
     private val updater = object : Runnable {
         override fun run() {
             panel?.text = buildStats()
@@ -79,7 +77,6 @@ class OverlayService : Service() {
     }
 
     private fun buildStats(): String {
-        val cpu = readCpuLoad()
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo()
         am.getMemoryInfo(mi)
@@ -90,20 +87,24 @@ class OverlayService : Service() {
             val t = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
             if (t > 0) String.format(Locale.US, "%.1f°C", t / 10f) else "н/д"
         } catch (_: Exception) { "н/д" }
+        val cpuTemp = readCpuTemperature()
         val freq = readCpuFrequency()
-        return "CPU  $cpu\nRAM  $ram\nБатарея  $batteryTemp\nCPU freq  $freq\n⋮  перетащите, чтобы переместить"
+        return "CPU temp  $cpuTemp\nRAM  $ram\nБатарея  $batteryTemp\nCPU freq  $freq\n⋮  перетащите, чтобы переместить"
     }
 
-    private fun readCpuLoad(): String {
+    private fun readCpuTemperature(): String {
         return try {
-            val line = File("/proc/stat").bufferedReader().use { it.readLine() }
-            val v = line.trim().split(Regex("\\s+")).drop(1).map { it.toLong() }
-            val idle = v[3] + (v.getOrNull(4) ?: 0L)
-            val total = v.sum()
-            val diffTotal = total - previousTotal
-            val diffIdle = idle - previousIdle
-            previousTotal = total; previousIdle = idle
-            if (diffTotal <= 0) "—" else "${(((diffTotal - diffIdle) * 100) / diffTotal).coerceIn(0, 100)}%"
+            val zones = File("/sys/class/thermal").listFiles()
+                ?.filter { it.name.startsWith("thermal_zone") } ?: return "н/д"
+            val temps = zones.mapNotNull { zone ->
+                val type = File(zone, "type").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT) ?: return@mapNotNull null
+                if (!listOf("cpu", "soc", "ap", "mtktscpu").any { type.contains(it) }) return@mapNotNull null
+                val raw = File(zone, "temp").takeIf { it.canRead() }?.readText()?.trim()?.toDoubleOrNull() ?: return@mapNotNull null
+                val celsius = if (raw > 1000) raw / 1000.0 else if (raw > 100) raw / 10.0 else raw
+                celsius.takeIf { it in 0.0..125.0 }
+            }
+            val hottest = temps.maxOrNull() ?: return "н/д"
+            String.format(Locale.US, "%.1f°C", hottest)
         } catch (_: Exception) { "н/д" }
     }
 
