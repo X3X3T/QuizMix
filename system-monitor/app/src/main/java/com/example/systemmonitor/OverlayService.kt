@@ -21,6 +21,9 @@ class OverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var windowManager: WindowManager
     private var panel: TextView? = null
+    private data class DiskSnapshot(val sectorsRead: Long, val sectorsWritten: Long, val ioMillis: Long)
+    private var previousDisk: DiskSnapshot? = null
+    private var previousDiskTime = 0L
     private val updater = object : Runnable {
         override fun run() {
             val prefs = getSharedPreferences("monitor_settings", MODE_PRIVATE)
@@ -95,11 +98,13 @@ class OverlayService : Service() {
         val cpuTemp = readCpuTemperature()
         val freq = readCpuFrequency()
         val prefs = getSharedPreferences("monitor_settings", MODE_PRIVATE)
+        val diskStats = readDiskStats()
         val lines = mutableListOf<String>()
         if (prefs.getBoolean("show_cpu_temp", true)) lines += "CPU TEMP   $cpuTemp"
         if (prefs.getBoolean("show_ram", true)) lines += "RAM        $ram"
         if (prefs.getBoolean("show_battery", true)) lines += "BATTERY    $batteryTemp"
         if (prefs.getBoolean("show_freq", true)) lines += "CPU FREQ   $freq"
+        if (prefs.getBoolean("show_disk", true)) lines += diskStats
         return if (lines.isEmpty()) "SYSTEM MONITOR\nНет показателей" else lines.joinToString("\n")
     }
 
@@ -155,6 +160,55 @@ class OverlayService : Service() {
             } catch (_: Exception) { }
             return selected?.let { String.format(Locale.US, "%.1f°C", it.third) } ?: "н/д"
         } catch (_: Exception) { return "н/д" }
+    }
+
+    private fun readDiskStats(): List<String> {
+        val root = File("/sys/block")
+        val physicalNames = root.listFiles()?.map { it.name }?.filter { name ->
+            !name.startsWith("dm-") && !name.startsWith("loop") &&
+                !name.startsWith("ram") && !name.startsWith("zram") &&
+                !name.startsWith("md") && !name.startsWith("fd") &&
+                !name.startsWith("sr")
+        }?.toSet().orEmpty()
+        if (physicalNames.isEmpty()) return listOf("DISK       недоступен")
+
+        var readSectors = 0L
+        var writtenSectors = 0L
+        var ioMillis = 0L
+        try {
+            File("/proc/diskstats").forEachLine { line ->
+                val p = line.trim().split(Regex("\\s+"))
+                if (p.size >= 14 && p[2] in physicalNames) {
+                    readSectors += p[5].toLongOrNull() ?: 0L
+                    writtenSectors += p[9].toLongOrNull() ?: 0L
+                    ioMillis += p[12].toLongOrNull() ?: 0L
+                }
+            }
+        } catch (_: Exception) {
+            return listOf("DISK       недоступен")
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val current = DiskSnapshot(readSectors, writtenSectors, ioMillis)
+        val old = previousDisk
+        val elapsed = (now - previousDiskTime).coerceAtLeast(1L)
+        previousDisk = current
+        previousDiskTime = now
+        if (old == null) return listOf("DISK R/W   измерение…", "DISK BUSY  —")
+
+        val readDelta = (current.sectorsRead - old.sectorsRead).coerceAtLeast(0L)
+        val writeDelta = (current.sectorsWritten - old.sectorsWritten).coerceAtLeast(0L)
+        val ioDelta = (current.ioMillis - old.ioMillis).coerceAtLeast(0L)
+        val readRate = readDelta * 512.0 / elapsed * 1000.0 / (1024.0 * 1024.0)
+        val writeRate = writeDelta * 512.0 / elapsed * 1000.0 / (1024.0 * 1024.0)
+        val busy = (ioDelta.toDouble() / elapsed * 100.0).coerceIn(0.0, 100.0)
+        val totalRead = readSectors * 512.0 / (1024.0 * 1024.0 * 1024.0)
+        val totalWritten = writtenSectors * 512.0 / (1024.0 * 1024.0 * 1024.0)
+        return listOf(
+            String.format(Locale.US, "DISK R/W   R %.1f / W %.1f MB/s", readRate, writeRate),
+            String.format(Locale.US, "DISK BUSY  %.0f%%", busy),
+            String.format(Locale.US, "DISK TOTAL R %.1f / W %.1f GB", totalRead, totalWritten)
+        )
     }
 
     private fun readCpuFrequency(): String {
