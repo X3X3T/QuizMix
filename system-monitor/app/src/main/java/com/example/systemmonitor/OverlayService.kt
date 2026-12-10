@@ -23,8 +23,10 @@ class OverlayService : Service() {
     private var panel: TextView? = null
     private val updater = object : Runnable {
         override fun run() {
+            val prefs = getSharedPreferences("monitor_settings", MODE_PRIVATE)
             panel?.text = buildStats()
-            handler.postDelayed(this, 1500L)
+            panel?.alpha = prefs.getInt("opacity", 94).coerceIn(50, 100) / 100f
+            handler.postDelayed(this, prefs.getInt("refresh_ms", 1500).coerceIn(500, 10000).toLong())
         }
     }
 
@@ -50,9 +52,12 @@ class OverlayService : Service() {
         val view = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
-            setPadding(14, 10, 14, 10)
-            setBackgroundColor(0xDD15191F.toInt())
-            text = "System Monitor"
+            setPadding(16, 13, 16, 13)
+            setTextColor(Color.WHITE)
+            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.NORMAL)
+            setBackgroundColor(0xF018202D.toInt())
+            elevation = 8f
+            text = "SYSTEM MONITOR"
         }
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
         val params = WindowManager.LayoutParams(
@@ -81,7 +86,7 @@ class OverlayService : Service() {
         val mi = ActivityManager.MemoryInfo()
         am.getMemoryInfo(mi)
         val used = mi.totalMem - mi.availMem
-        val ram = String.format(Locale.US, "%.1f / %.1f GB", used / 1e9, mi.totalMem / 1e9)
+        val ram = String.format(Locale.US, "%.1f GB", used / 1e9)
         val batteryTemp = try {
             val intent = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val t = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
@@ -89,7 +94,13 @@ class OverlayService : Service() {
         } catch (_: Exception) { "н/д" }
         val cpuTemp = readCpuTemperature()
         val freq = readCpuFrequency()
-        return "CPU temp  $cpuTemp\nRAM  $ram\nБатарея  $batteryTemp\nCPU freq  $freq\n⋮  перетащите, чтобы переместить"
+        val prefs = getSharedPreferences("monitor_settings", MODE_PRIVATE)
+        val lines = mutableListOf<String>()
+        if (prefs.getBoolean("show_cpu_temp", true)) lines += "CPU TEMP   $cpuTemp"
+        if (prefs.getBoolean("show_ram", true)) lines += "RAM        $ram"
+        if (prefs.getBoolean("show_battery", true)) lines += "BATTERY    $batteryTemp"
+        if (prefs.getBoolean("show_freq", true)) lines += "CPU FREQ   $freq"
+        return if (lines.isEmpty()) "SYSTEM MONITOR\nНет показателей" else lines.joinToString("\n")
     }
 
     private fun readCpuTemperature(): String {
