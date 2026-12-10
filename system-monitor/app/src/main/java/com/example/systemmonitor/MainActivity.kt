@@ -74,6 +74,7 @@ class MainActivity : Activity() {
             addView(settingSwitch("Занятая оперативная память", "show_ram", true))
             addView(settingSwitch("Температура батареи", "show_battery", true))
             addView(settingSwitch("Частота CPU", "show_freq", true))
+            addView(settingSwitch("Активность накопителя", "show_disk", true))
         })
 
         root.addView(cardBox().apply {
