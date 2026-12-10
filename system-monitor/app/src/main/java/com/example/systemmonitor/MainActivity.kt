@@ -226,6 +226,14 @@ class MainActivity : Activity() {
     private fun scanTemperatureSensors(): String {
         val out = StringBuilder()
         out.append("SYSTEM MONITOR — SENSOR REPORT\\n")
+        out.append("\\nCPU TEMPERATURE TRACE (latest samples):\\n")
+        val trace = File(filesDir, "temperature_trace.txt")
+        if (trace.exists()) {
+            try { out.append(trace.readLines().takeLast(120).joinToString("\\n")).append("\\n") }
+            catch (_: Exception) { out.append("(trace unreadable)\\n") }
+        } else {
+            out.append("(no samples yet; start overlay and reproduce the temperature jump)\\n")
+        }
         out.append("Android ").append(Build.VERSION.RELEASE).append(" / SDK ").append(Build.VERSION.SDK_INT).append("\\n\\n")
 
         fun read(file: File): String? = try {
