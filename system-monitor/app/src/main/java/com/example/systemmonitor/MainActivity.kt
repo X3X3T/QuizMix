@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import java.io.File
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("monitor_settings", MODE_PRIVATE) }
@@ -72,6 +73,31 @@ class MainActivity : Activity() {
             addView(settingSwitch("Занятая оперативная память", "show_ram", true))
             addView(settingSwitch("Температура батареи", "show_battery", true))
             addView(settingSwitch("Частота CPU", "show_freq", true))
+        })
+
+        root.addView(cardBox().apply {
+            addView(sectionTitle("Диагностика датчиков"))
+            addView(TextView(this@MainActivity).apply {
+                text = "Проверим, какие температурные датчики реально доступны системе. Это поможет найти источник температуры CPU на MediaTek."
+                textSize = 12f
+                setTextColor(muted)
+            })
+            val report = TextView(this@MainActivity).apply {
+                text = "Пока проверка не запускалась"
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.MONOSPACE
+                setPadding(0, dp(10), 0, dp(4))
+            }
+            addView(actionButton("Сканировать датчики", accent) {
+                report.text = scanTemperatureSensors()
+            })
+            addView(report)
+            addView(actionButton("Скопировать отчёт", Color.rgb(65, 77, 96)) {
+                val clip = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clip.setPrimaryClip(android.content.ClipData.newPlainText("Thermal diagnostics", report.text))
+                Toast.makeText(this@MainActivity, "Отчёт скопирован", Toast.LENGTH_SHORT).show()
+            })
         })
 
         root.addView(cardBox().apply {
@@ -193,6 +219,57 @@ class MainActivity : Activity() {
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
+    }
+
+
+    private fun scanTemperatureSensors(): String {
+        val out = StringBuilder()
+        out.append("SYSTEM MONITOR — SENSOR REPORT\\n")
+        out.append("Android ").append(Build.VERSION.RELEASE).append(" / SDK ").append(Build.VERSION.SDK_INT).append("\\n\\n")
+
+        fun read(file: File): String? = try {
+            if (file.isFile && file.canRead()) file.readText().trim().take(120) else null
+        } catch (_: Exception) { null }
+
+        val thermalRoot = File("/sys/class/thermal")
+        val zones = thermalRoot.listFiles()?.filter { it.name.startsWith("thermal_zone") }.orEmpty()
+        out.append("THERMAL ZONES: ").append(zones.size).append("\\n")
+        zones.sortedBy { it.name }.forEach { zone ->
+            val type = read(File(zone, "type")) ?: "(type unreadable)"
+            val temp = read(File(zone, "temp")) ?: "(temp unreadable)"
+            val raw = temp.toDoubleOrNull()
+            val c = raw?.let {
+                when {
+                    it > 1000 -> it / 1000.0
+                    it > 100 -> it / 10.0
+                    else -> it
+                }
+            }
+            out.append(zone.name).append(" | ").append(type).append(" | ")
+            if (c != null && c in -40.0..200.0) out.append(String.format(Locale.US, "%.1f°C", c))
+            else out.append(temp)
+            out.append("\\n")
+        }
+
+        out.append("\\nHWMON SENSORS:\\n")
+        val hwmons = File("/sys/class/hwmon").listFiles()?.filter { it.name.startsWith("hwmon") }.orEmpty()
+        if (hwmons.isEmpty()) out.append("(none visible)\\n")
+        hwmons.sortedBy { it.name }.forEach { hw ->
+            out.append(hw.name).append(" name=").append(read(File(hw, "name")) ?: "?").append("\\n")
+            hw.listFiles()?.filter { it.name.matches(Regex("temp[0-9]+_input")) }?.sortedBy { it.name }?.forEach { input ->
+                val n = input.name.removeSuffix("_input")
+                val label = read(File(hw, "${n}_label")) ?: n
+                val raw = read(input) ?: "unreadable"
+                val c = raw.toDoubleOrNull()?.div(1000.0)
+                out.append("  ").append(label).append(" = ")
+                if (c != null && c in -40.0..200.0) out.append(String.format(Locale.US, "%.1f°C", c))
+                else out.append(raw)
+                out.append("\\n")
+            }
+        }
+
+        out.append("\\nNOTE: only readable public sysfs entries are listed; inaccessible vendor interfaces won't appear here.")
+        return out.toString()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
