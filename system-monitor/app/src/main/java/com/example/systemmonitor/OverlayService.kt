@@ -105,12 +105,35 @@ class OverlayService : Service() {
 
     private fun readCpuTemperature(): String {
         return try {
-            val zones = File("/sys/class/thermal").listFiles()
-                ?.filter { it.name.startsWith("thermal_zone") } ?: return "н/д"
-            val temps = zones.mapNotNull { zone ->
-                val type = File(zone, "type").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT) ?: return@mapNotNull null
-                if (!listOf("cpu", "soc", "ap", "mtktscpu").any { type.contains(it) }) return@mapNotNull null
-                val raw = File(zone, "temp").takeIf { it.canRead() }?.readText()?.trim()?.toDoubleOrNull() ?: return@mapNotNull null
+            val candidates = mutableListOf<Pair<String, File>>()
+            listOf(
+                File("/sys/class/thermal"),
+                File("/sys/devices/virtual/thermal")
+            ).forEach { root ->
+                root.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.forEach { zone ->
+                    val typeFile = File(zone, "type")
+                    val tempFile = File(zone, "temp")
+                    if (typeFile.canRead() && tempFile.canRead()) {
+                        val type = typeFile.readText().trim().lowercase(Locale.ROOT)
+                        if (listOf("cpu", "soc", "ap", "mtk", "little", "big", "cluster").any { type.contains(it) }) {
+                            candidates += type to tempFile
+                        }
+                    }
+                }
+            }
+            File("/sys/class/hwmon").listFiles()?.forEach { hw ->
+                val chip = File(hw, "name").takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                hw.listFiles()?.filter { it.name.matches(Regex("temp[0-9]+_input")) }?.forEach { temp ->
+                    val label = File(hw, temp.name.removeSuffix("_input") + "_label")
+                        .takeIf { it.canRead() }?.readText()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val identity = "$chip $label"
+                    if (listOf("cpu", "soc", "ap", "mtk", "cluster").any { identity.contains(it) }) {
+                        candidates += identity to temp
+                    }
+                }
+            }
+            val temps = candidates.mapNotNull { (_, file) ->
+                val raw = file.readText().trim().toDoubleOrNull() ?: return@mapNotNull null
                 val celsius = if (raw > 1000) raw / 1000.0 else if (raw > 100) raw / 10.0 else raw
                 celsius.takeIf { it in 0.0..125.0 }
             }
@@ -121,8 +144,18 @@ class OverlayService : Service() {
 
     private fun readCpuFrequency(): String {
         return try {
-            val f = File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
-            if (f.canRead()) "${f.readText().trim().toLong() / 1000} MHz" else "недоступно"
+            val frequencies = mutableSetOf<Long>()
+            val cpuRoot = File("/sys/devices/system/cpu")
+            cpuRoot.listFiles()?.filter { it.name.matches(Regex("cpu[0-9]+")) }?.forEach { cpu ->
+                val file = File(cpu, "cpufreq/scaling_cur_freq")
+                if (file.canRead()) file.readText().trim().toLongOrNull()?.let { if (it > 0) frequencies += it }
+            }
+            File(cpuRoot, "cpufreq").listFiles()?.filter { it.name.startsWith("policy") }?.forEach { policy ->
+                val file = File(policy, "scaling_cur_freq")
+                if (file.canRead()) file.readText().trim().toLongOrNull()?.let { if (it > 0) frequencies += it }
+            }
+            val maxMhz = frequencies.maxOrNull()?.div(1000) ?: return "недоступно"
+            "$maxMhz MHz"
         } catch (_: Exception) { "недоступно" }
     }
 
