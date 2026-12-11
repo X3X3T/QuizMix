@@ -163,39 +163,42 @@ class OverlayService : Service() {
     }
 
     private fun readDiskStats(): List<String> {
-        val root = File("/sys/block")
-        val physicalNames = root.listFiles()?.map { it.name }?.filter { name ->
-            !name.startsWith("dm-") && !name.startsWith("loop") &&
-                !name.startsWith("ram") && !name.startsWith("zram") &&
-                !name.startsWith("md") && !name.startsWith("fd") &&
-                !name.startsWith("sr")
-        }?.toSet().orEmpty()
-        if (physicalNames.isEmpty()) return listOf("DISK       недоступен")
-
-        var readSectors = 0L
-        var writtenSectors = 0L
-        var ioMillis = 0L
-        try {
-            File("/proc/diskstats").forEachLine { line ->
-                val p = line.trim().split(Regex("\\s+"))
-                if (p.size >= 14 && p[2] in physicalNames) {
-                    readSectors += p[5].toLongOrNull() ?: 0L
-                    writtenSectors += p[9].toLongOrNull() ?: 0L
-                    ioMillis += p[12].toLongOrNull() ?: 0L
-                }
-            }
-        } catch (_: Exception) {
-            return listOf("DISK       недоступен")
+        val excluded = listOf("dm-", "loop", "ram", "zram", "md", "fd", "sr")
+        fun isVirtual(name: String) = excluded.any { name.startsWith(it) }
+        val diskstats = File("/proc/diskstats")
+        val rows = try {
+            if (!diskstats.canRead()) return listOf("DISK       /proc недоступен")
+            diskstats.readLines()
+        } catch (e: Exception) {
+            return listOf("DISK       ошибка /proc: ${e.javaClass.simpleName}")
         }
-
+        val sysBlock = File("/sys/block")
+        val listedNames = try { sysBlock.listFiles()?.map { it.name }?.toSet().orEmpty() } catch (_: Exception) { emptySet() }
+        val parsed = rows.mapNotNull { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            if (p.size < 14) return@mapNotNull null
+            val name = p[2]
+            if (isVirtual(name) || File("/sys/class/block/$name/partition").exists()) return@mapNotNull null
+            if (listedNames.isNotEmpty() && name !in listedNames) return@mapNotNull null
+            val read = p[5].toLongOrNull() ?: return@mapNotNull null
+            val written = p[9].toLongOrNull() ?: return@mapNotNull null
+            val busy = p[12].toLongOrNull() ?: return@mapNotNull null
+            Triple(name, read, written) to busy
+        }
+        if (parsed.isEmpty()) {
+            val sysInfo = if (listedNames.isEmpty()) "sys/block пуст или закрыт" else "устройства: ${listedNames.joinToString(",")}"
+            return listOf("DISK       нет счётчиков", "DISK INFO  $sysInfo", "DISK INFO  diskstats строк: ${rows.size}")
+        }
+        val readSectors = parsed.sumOf { it.first.second }
+        val writtenSectors = parsed.sumOf { it.first.third }
+        val ioMillis = parsed.sumOf { it.second }
         val now = SystemClock.elapsedRealtime()
         val current = DiskSnapshot(readSectors, writtenSectors, ioMillis)
         val old = previousDisk
         val elapsed = (now - previousDiskTime).coerceAtLeast(1L)
         previousDisk = current
         previousDiskTime = now
-        if (old == null) return listOf("DISK R/W   измерение…", "DISK BUSY  —")
-
+        if (old == null) return listOf("DISK R/W   измерение…", "DISK BUSY  —", "DISK DEV   ${parsed.joinToString(",") { it.first.first }}")
         val readDelta = (current.sectorsRead - old.sectorsRead).coerceAtLeast(0L)
         val writeDelta = (current.sectorsWritten - old.sectorsWritten).coerceAtLeast(0L)
         val ioDelta = (current.ioMillis - old.ioMillis).coerceAtLeast(0L)
@@ -210,7 +213,6 @@ class OverlayService : Service() {
             String.format(Locale.US, "DISK TOTAL R %.1f / W %.1f GB", totalRead, totalWritten)
         )
     }
-
     private fun readCpuFrequency(): String {
         return try {
             val frequencies = mutableSetOf<Long>()
