@@ -78,9 +78,9 @@ class MainActivity : Activity() {
         })
 
         root.addView(cardBox().apply {
-            addView(sectionTitle("Диагностика датчиков"))
+            addView(sectionTitle("Диагностика системы"))
             addView(TextView(this@MainActivity).apply {
-                text = "Проверим, какие температурные датчики реально доступны системе. Это поможет найти источник температуры CPU на MediaTek."
+                text = "Проверим температурные датчики и доступность счётчиков накопителя (/proc/diskstats, /sys/block)."
                 textSize = 12f
                 setTextColor(muted)
             })
@@ -278,6 +278,36 @@ class MainActivity : Activity() {
             }
         }
 
+        out.append("\\nDISK DIAGNOSTICS:\\n")
+        val diskFile = File("/proc/diskstats")
+        try {
+            out.append("/proc/diskstats exists=").append(diskFile.exists()).append(" readable=").append(diskFile.canRead()).append("\\n")
+            if (diskFile.canRead()) {
+                val diskLines = diskFile.readLines()
+                out.append("diskstats rows=").append(diskLines.size).append("\\n")
+                diskLines.take(18).forEach { out.append(it.trim()).append("\\n") }
+            } else out.append("diskstats: cannot read\\n")
+        } catch (e: Exception) {
+            out.append("diskstats error: ").append(e.javaClass.simpleName).append(": ").append(e.message ?: "").append("\\n")
+        }
+        val blockRoot = File("/sys/block")
+        try {
+            val blocks = blockRoot.listFiles()
+            out.append("/sys/block exists=").append(blockRoot.exists()).append(" readable=").append(blockRoot.canRead()).append(" entries=").append(blocks?.joinToString(",") { it.name } ?: "null").append("\\n")
+        } catch (e: Exception) {
+            out.append("/sys/block error: ").append(e.javaClass.simpleName).append("\\n")
+        }
+        val classBlock = File("/sys/class/block")
+        try {
+            val blocks = classBlock.listFiles()
+            out.append("/sys/class/block entries=").append(blocks?.joinToString(",") { it.name } ?: "null").append("\\n")
+            blocks?.take(24)?.forEach { block ->
+                val part = File(block, "partition")
+                if (part.exists()) out.append("partition: ").append(block.name).append(" = ").append(read(part) ?: "?").append("\\n")
+            }
+        } catch (e: Exception) {
+            out.append("/sys/class/block error: ").append(e.javaClass.simpleName).append("\\n")
+        }
         out.append("\\nNOTE: only readable public sysfs entries are listed; inaccessible vendor interfaces won't appear here.")
         return out.toString()
     }
