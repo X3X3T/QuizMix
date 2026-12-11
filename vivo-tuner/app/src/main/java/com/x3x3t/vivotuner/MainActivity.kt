@@ -23,19 +23,19 @@ class MainActivity : Activity() {
     private lateinit var ramText: TextView
     private lateinit var batteryText: TextView
     private lateinit var storageText: TextView
-    private lateinit var freqText: TextView
+    private lateinit var cpuFreqText: TextView
+    private lateinit var gpuFreqText: TextView
+    private lateinit var thermalText: TextView
     private lateinit var adviceText: TextView
-    private lateinit var brightnessLabel: TextView
-    private lateinit var autoBrightness: Switch
     private var previousCpu = readCpuTimes()
-    private var changing = false
+    private var intervalMs = 2000L
     private val bg = Color.rgb(12, 16, 24)
     private val panel = Color.rgb(25, 32, 45)
     private val accent = Color.rgb(116, 159, 255)
     private val secondary = Color.rgb(160, 174, 196)
     private val white = Color.rgb(240, 244, 250)
     private val refresh = object : Runnable {
-        override fun run() { updateStats(); handler.postDelayed(this, 2000L) }
+        override fun run() { updateStats(); handler.postDelayed(this, intervalMs) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = bg
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(24))
+            setPadding(dp(18), dp(18), dp(18), dp(22))
             setBackgroundColor(bg)
         }
         val scroll = ScrollView(this)
@@ -52,60 +52,53 @@ class MainActivity : Activity() {
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        content.addView(text("VIVO TUNER  •  0.2", 13, accent, true))
-        content.addView(text("Управление системой", 27, white, true).apply { setPadding(0, dp(4), 0, dp(5)) })
-        content.addView(text("Профили и реальные настройки OriginOS", 13, secondary, false))
-        content.addView(space(18))
+        content.addView(text("VIVO TUNER  •  0.3", 13, accent, true))
+        content.addView(text("Мониторинг и настройка", 25, white, true).apply { setPadding(0, dp(4), 0, dp(5)) })
+        content.addView(text("Датчики Dimensity • доступные настройки OriginOS", 13, secondary, false))
+        content.addView(space(16))
 
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         cpuText = metricCard(); ramText = metricCard()
-        row1.addView(wrapCard("ЗАГРУЗКА CPU", cpuText), LinearLayout.LayoutParams(0, dp(108), 1f))
-        row1.addView(wrapCard("ИСПОЛЬЗОВАНО ОЗУ", ramText), LinearLayout.LayoutParams(0, dp(108), 1f))
+        row1.addView(wrapCard("ЗАГРУЗКА CPU", cpuText), LinearLayout.LayoutParams(0, dp(100), 1f))
+        row1.addView(wrapCard("ИСПОЛЬЗОВАНО ОЗУ", ramText), LinearLayout.LayoutParams(0, dp(100), 1f))
         content.addView(row1)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        batteryText = metricCard(); freqText = metricCard()
-        row2.addView(wrapCard("БАТАРЕЯ", batteryText), LinearLayout.LayoutParams(0, dp(108), 1f))
-        row2.addView(wrapCard("ЧАСТОТА CPU", freqText), LinearLayout.LayoutParams(0, dp(108), 1f))
+        batteryText = metricCard(); cpuFreqText = metricCard()
+        row2.addView(wrapCard("БАТАРЕЯ", batteryText), LinearLayout.LayoutParams(0, dp(100), 1f))
+        row2.addView(wrapCard("ЧАСТОТА CPU", cpuFreqText), LinearLayout.LayoutParams(0, dp(100), 1f))
         content.addView(row2)
+        gpuFreqText = metricCard()
+        content.addView(wrapCard("ЧАСТОТА GPU", gpuFreqText))
+        thermalText = metricCard()
+        content.addView(wrapCard("ТЕМПЕРАТУРНЫЕ ДАТЧИКИ", thermalText))
         storageText = metricCard()
         content.addView(wrapCard("ХРАНИЛИЩЕ", storageText))
-        content.addView(space(20))
+        content.addView(space(16))
 
-        content.addView(text("ПРОФИЛИ", 13, accent, true))
-        content.addView(text("Одно нажатие меняет яркость и время до выключения экрана. Частоты процессора не разгоняются.", 13, secondary, false).apply { setPadding(0, dp(7), 0, dp(12)) })
-        content.addView(actionButton("Экономичный  •  30% яркости / 30 сек") { applyProfile(77, 30000, "Экономичный") })
-        content.addView(actionButton("Сбалансированный  •  55% яркости / 1 мин") { applyProfile(140, 60000, "Сбалансированный") })
-        content.addView(actionButton("Производительный  •  80% яркости / 5 мин") { applyProfile(204, 300000, "Производительный") })
+        content.addView(text("РЕЖИМ МОНИТОРИНГА", 13, accent, true))
+        content.addView(text("Меняет только частоту обновления показаний приложения, не частоты чипа.", 12, secondary, false).apply { setPadding(0, dp(6), 0, dp(8)) })
+        val intervalGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val options = listOf("1 сек" to 1000L, "2 сек" to 2000L, "5 сек" to 5000L)
+        options.forEachIndexed { index, pair ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = pair.first
+                setTextColor(white)
+                buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+                isChecked = pair.second == intervalMs
+                setOnClickListener { intervalMs = pair.second; handler.removeCallbacks(refresh); handler.post(refresh) }
+            }
+            intervalGroup.addView(rb, RadioGroup.LayoutParams(0, dp(48), 1f))
+        }
+        content.addView(intervalGroup)
         content.addView(space(14))
 
-        content.addView(text("РУЧНАЯ НАСТРОЙКА ЭКРАНА", 13, accent, true))
-        content.addView(text("Яркость", 14, white, true).apply { setPadding(0, dp(12), 0, dp(3)) })
-        brightnessLabel = text("Текущее значение", 12, secondary, false)
-        content.addView(brightnessLabel)
-        val seek = SeekBar(this).apply {
-            max = 255
-            progress = currentBrightness()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    brightnessLabel.text = "Яркость: " + (value * 100 / 255) + "%"
-                    if (fromUser && !changing) writeBrightness(value)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        content.addView(seek)
-        autoBrightness = Switch(this).apply {
-            text = "Автояркость"
-            setTextColor(white)
-            setOnCheckedChangeListener { _, checked -> if (!changing) setAutoBrightness(checked) }
-        }
-        content.addView(autoBrightness)
-        content.addView(space(8))
-        content.addView(actionButton("Настройки частоты экрана") { openSetting(Intent(Settings.ACTION_DISPLAY_SETTINGS)) })
-        content.addView(actionButton("Режим энергосбережения") { openSetting(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) })
-        content.addView(actionButton("Настройки Android") { openSetting(Intent(Settings.ACTION_SETTINGS)) })
-        content.addView(actionButton("Управление приложениями") { openSetting(Intent(Settings.ACTION_APPLICATION_SETTINGS)) })
+        content.addView(text("ШТАТНЫЕ НАСТРОЙКИ ORIGINOS", 13, accent, true))
+        content.addView(text("Эти разделы открывают настройки Android. Изменения CPU/GPU напрямую без root система не разрешает.", 12, secondary, false).apply { setPadding(0, dp(6), 0, dp(10)) })
+        content.addView(actionButton("Частота обновления экрана") { openSetting(Intent(Settings.ACTION_DISPLAY_SETTINGS)) })
+        content.addView(actionButton("Энергосбережение") { openSetting(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) })
+        content.addView(actionButton("Расход батареи и фоновые приложения") { openSetting(Intent(Settings.ACTION_APPLICATION_SETTINGS)) })
+        content.addView(actionButton("Список установленных приложений") { openSetting(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)) })
         content.addView(space(14))
 
         content.addView(text("АНАЛИЗ СОСТОЯНИЯ", 13, accent, true))
@@ -117,11 +110,8 @@ class MainActivity : Activity() {
             addView(adviceText)
         }
         content.addView(space(8)); content.addView(adviceBox); content.addView(space(12))
-        content.addView(text("Если Android блокирует /proc/stat, общая загрузка CPU не отображается. Частота считывается отдельно. Приложение не имеет root и не меняет параметры ядра.", 11, secondary, false))
-        content.addView(space(10))
-        content.addView(text("Для управления яркостью нужно разрешить изменение системных настроек. Данные не отправляются.", 11, secondary, false))
+        content.addView(text("Доступность датчиков зависит от OriginOS. Если интерфейс ядра закрыт, приложение честно покажет «Недоступно». Никаких фиктивных очисток ОЗУ, убийства процессов или разгона.", 11, secondary, false))
         setContentView(root)
-        syncScreenControls(seek)
         updateStats()
     }
 
@@ -150,7 +140,10 @@ class MainActivity : Activity() {
         val scale = battery?.getIntExtra("scale", 100) ?: 100
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
         batteryText.text = (if (pct >= 0) "$pct%" else "—") + if (temp > 0) " • " + String.format(Locale.US, "%.1f°C", temp) else ""
-        freqText.text = readMaxFrequency()?.let { "$it МГц" } ?: "Недоступно"
+        cpuFreqText.text = readCpuFrequencies()
+        gpuFreqText.text = readGpuFrequency()
+        val thermal = readThermals()
+        thermalText.text = thermal.first
         val stat = StatFs(filesDir.absolutePath)
         val freeGb = stat.availableBytes / 1024.0 / 1024 / 1024
         val totalStorage = stat.totalBytes / 1024.0 / 1024 / 1024
@@ -158,52 +151,12 @@ class MainActivity : Activity() {
         val tips = mutableListOf<String>()
         if (pct in 0..25) tips += "Низкий заряд батареи."
         if (temp >= 40) tips += "Батарея нагрета до " + String.format(Locale.US, "%.1f°C", temp) + ". Снизь нагрузку и дай телефону остыть."
+        if (thermal.second >= 65.0) tips += "Датчик CPU/SoC показывает высокую температуру. Уменьши нагрузку и дай устройству остыть."
         if (mi.lowMemory) tips += "Android сообщает о нехватке памяти."
         if (freeGb < 10) tips += "Мало свободного места."
-        if (cpu < 0) tips += "Загрузка CPU недоступна: OriginOS ограничивает чтение системной статистики."
+        if (cpu < 0) tips += "Общая загрузка CPU недоступна: OriginOS закрывает /proc/stat."
         if (tips.isEmpty()) tips += "По доступным данным критичных признаков нет."
         adviceText.text = tips.joinToString("\n\n")
-    }
-
-    private fun applyProfile(brightness: Int, timeout: Int, name: String) {
-        if (!Settings.System.canWrite(this)) {
-            Toast.makeText(this, "Разреши изменение системных настроек", Toast.LENGTH_LONG).show()
-            requestWriteSettings(); return
-        }
-        try {
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, brightness)
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, timeout)
-            Toast.makeText(this, "Профиль «$name» применён", Toast.LENGTH_SHORT).show()
-        } catch (_: Exception) { Toast.makeText(this, "OriginOS не разрешила применить профиль", Toast.LENGTH_LONG).show() }
-    }
-
-    private fun writeBrightness(value: Int) {
-        if (!Settings.System.canWrite(this)) { requestWriteSettings(); return }
-        try {
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value.coerceIn(1, 255))
-        } catch (_: Exception) {}
-    }
-
-    private fun setAutoBrightness(enabled: Boolean) {
-        if (!Settings.System.canWrite(this)) { requestWriteSettings(); return }
-        try { Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, if (enabled) 1 else 0) } catch (_: Exception) {}
-    }
-
-    private fun requestWriteSettings() {
-        try { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:$packageName"))) }
-        catch (_: Exception) { openSetting(Intent(Settings.ACTION_SETTINGS)) }
-    }
-
-    private fun currentBrightness(): Int = try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS).coerceIn(0, 255) } catch (_: Exception) { 128 }
-
-    private fun syncScreenControls(seek: SeekBar) {
-        changing = true
-        seek.progress = currentBrightness()
-        brightnessLabel.text = "Яркость: " + (seek.progress * 100 / 255) + "%"
-        autoBrightness.isChecked = try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE) == 1 } catch (_: Exception) { false }
-        changing = false
     }
 
     private fun readCpuTimes(): Pair<Long, Long>? = try {
@@ -212,29 +165,64 @@ class MainActivity : Activity() {
         Pair(values.sum(), values.getOrElse(3) { 0L } + values.getOrElse(4) { 0L })
     } catch (_: Exception) { null }
 
-    private fun readMaxFrequency(): Long? {
-        var maxKhz = 0L
-        for (i in 0..15) {
-            val f = File("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq")
-            val value = try { if (f.canRead()) f.readText().trim().toLong() else 0L } catch (_: Exception) { 0L }
-            if (value > maxKhz) maxKhz = value
+    private fun readCpuFrequencies(): String {
+        val values = mutableListOf<Long>()
+        val policyDir = File("/sys/devices/system/cpu/cpufreq")
+        policyDir.listFiles()?.filter { it.name.startsWith("policy") }?.forEach { dir ->
+            readLong(File(dir, "scaling_cur_freq"))?.let { values += it / 1000 }
         }
-        return if (maxKhz > 0) maxKhz / 1000 else null
+        if (values.isEmpty()) for (i in 0..15) {
+            readLong(File("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq"))?.let { values += it / 1000 }
+        }
+        return if (values.isEmpty()) "Недоступно" else values.distinct().sortedDescending().joinToString(" / ") { "$it" } + " МГц"
     }
 
-    private fun metricCard() = TextView(this).apply { text = "Считывание…"; textSize = 19f; setTextColor(white); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-    private fun wrapCard(title: String, value: TextView): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(13), dp(10), dp(12)); background = rounded(panel, 15)
-        addView(text(title, 11, secondary, true)); addView(value.apply { setPadding(0, dp(10), 0, 0) })
-        layoutParams = LinearLayout.LayoutParams(0, dp(108), 1f).apply { setMargins(0, 0, dp(7), dp(7)) }
+    private fun readGpuFrequency(): String {
+        val roots = listOf(File("/sys/class/devfreq"), File("/sys/devices/platform"))
+        val found = mutableListOf<Long>()
+        roots.forEach { root ->
+            root.listFiles()?.forEach { dir ->
+                val name = (dir.name + " " + try { File(dir, "name").readText().trim() } catch (_: Exception) { "" }).lowercase()
+                if (name.contains("gpu") || name.contains("mali") || name.contains("ged")) {
+                    readLong(File(dir, "cur_freq"))?.let { found += if (it > 100000L) it / 1000 else it }
+                }
+            }
+        }
+        return found.maxOrNull()?.let { "$it МГц" } ?: "Недоступно"
     }
+
+    private fun readThermals(): Pair<String, Double> {
+        val root = File("/sys/class/thermal")
+        val readings = mutableListOf<Pair<String, Double>>()
+        root.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.forEach { zone ->
+            val type = try { File(zone, "type").readText().trim() } catch (_: Exception) { "" }
+            val raw = readLong(File(zone, "temp")) ?: return@forEach
+            val c = when { raw > 100000 -> raw / 1000.0; raw > 1000 -> raw / 1000.0; else -> raw.toDouble() }
+            if (c in 0.0..120.0 && (type.contains("cpu", true) || type.contains("soc", true) || type.contains("gpu", true))) {
+                readings += (type.ifBlank { zone.name }) to c
+            }
+        }
+        if (readings.isEmpty()) return "CPU / SoC: недоступно" to -1.0
+        val selected = readings.sortedByDescending { it.second }.take(4)
+        val max = selected.maxOf { it.second }
+        return selected.joinToString("\n") { (name, c) -> "$name: " + String.format(Locale.US, "%.1f°C", c) } to max
+    }
+
+    private fun readLong(file: File): Long? = try { if (file.canRead()) file.readText().trim().toLongOrNull() else null } catch (_: Exception) { null }
+
     private fun actionButton(label: String, action: () -> Unit): View = TextView(this).apply {
         text = "$label   ›"; textSize = 14f; setTextColor(white); gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(15), 0, dp(15), 0); background = rounded(panel, 13); isClickable = true; isFocusable = true
-        setOnClickListener { action() }; layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) }
+        setOnClickListener { action() }; layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(8) }
     }
     private fun openSetting(intent: Intent) {
         try { startActivity(intent) } catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+    }
+    private fun metricCard() = TextView(this).apply { text = "Считывание…"; textSize = 18f; setTextColor(white); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private fun wrapCard(title: String, value: TextView): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(13), dp(12), dp(9), dp(11)); background = rounded(panel, 15)
+        addView(text(title, 10, secondary, true)); addView(value.apply { setPadding(0, dp(9), 0, 0) })
+        layoutParams = LinearLayout.LayoutParams(0, dp(100), 1f).apply { setMargins(0, 0, dp(7), dp(7)) }
     }
     private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(color); if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
