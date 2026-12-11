@@ -104,7 +104,7 @@ class MainActivity : Activity() {
         content.addView(space(8))
         content.addView(actionButton("Настройки частоты экрана") { openSetting(Intent(Settings.ACTION_DISPLAY_SETTINGS)) })
         content.addView(actionButton("Режим энергосбережения") { openSetting(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) })
-        content.addView(actionButton("Расход батареи приложениями") { openSetting(Intent(Settings.ACTION_BATTERY_USAGE)) })
+        content.addView(actionButton("Расход батареи приложениями") { openSetting(Intent(Settings.ACTION_POWER_USAGE_SUMMARY)) })
         content.addView(actionButton("Управление приложениями") { openSetting(Intent(Settings.ACTION_APPLICATION_SETTINGS)) })
         content.addView(space(14))
 
