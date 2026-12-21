@@ -1,0 +1,254 @@
+diff --git a/PATCH_NOTES_PD2465_RU.md b/PATCH_NOTES_PD2465_RU.md
+new file mode 100644
+index 0000000..e08d1b3
+--- /dev/null
++++ b/PATCH_NOTES_PD2465_RU.md
+@@ -0,0 +1,34 @@
++# GC Tune — PD2465 patch candidate
++
++Target reported by the device owner: vivo V2465A / PD2465, OriginOS 6, build `PD2465B_A_16.1.14.2.W10.V000L1`.
++
++This source patch is **not a verified device build**. The uploaded v1.5.3 project does not list the S30 Pro Mini as a confirmed device, and its own README says the execution channel also depends on the Game Cube build. The device build string alone is not enough to prove that the Game Cube -> SurfaceFlinger trigger works.
++
++## Changes made
++
++1. Icon deployment is now staged and verified before replacing the current icon directory. The old directory is retained at `/data/bbkcore/theme/.icons_gctune_backup` for rollback.
++2. Icon deployment restarts the launcher once, not three times. The old v1.5.3 command explicitly performed three `force-stop` / HOME relaunch cycles while changing icon style settings.
++3. The app-side icon-style refresh now occurs after the first privileged command has had the opportunity to grant `WRITE_SECURE_SETTINGS`, rather than before the first channel invocation.
++4. Settings theme deployment now writes to a temporary file and keeps `/data/bbkcore/theme/com.android.settings.gctune.bak` instead of deleting the previous theme before copying the replacement.
++5. Nav-assistant launch now falls back to opening the selected app if its selected component does not handle `android.intent.action.ASSIST`.
++6. Removed the original startup commands that disabled Game Cube's silent update receiver and denied its `REQUEST_INSTALL_PACKAGES` AppOp. The system Game Cube package remains updateable.
++7. Added `tools/build-nav-assist.sh`, because the runtime loads `app/src/main/assets/nav_assist.dex`; editing `nav_assist/NavAssistDaemon.java` alone does not update the DEX embedded in the APK.
++
++## Build
++
++Requirements: JDK 17, Android SDK Platform 35, Android Build Tools with `d8`, and a working Gradle 8.11.1 installation/wrapper.
++
++```bash
++./tools/build-nav-assist.sh
++./gradlew assembleDebug
++```
++
++The original archive did not include `gradle/wrapper/gradle-wrapper.jar`, and this build environment has no Android SDK or Gradle installation. Therefore no APK was compiled or device-tested during this patch.
++
++## Safety / rollback
++
++- Do not use the icon or Settings theme functions until the channel test returns `uid=1000`.
++- The patch deliberately does not change the privilege-channel implementation; it still depends on the undocumented Game Cube / SurfaceFlinger behavior. If that trigger is not supported by this Game Cube build, the operations will still report no response.
++- Keep the stock launcher and system Settings app enabled.
++- Icon backup: `/data/bbkcore/theme/.icons_gctune_backup`.
++- Settings theme backup: `/data/bbkcore/theme/com.android.settings.gctune.bak`.
+diff --git a/app/src/main/java/com/poc/gctune/Main.java b/app/src/main/java/com/poc/gctune/Main.java
+index 43126c9..13b0fce 100644
+--- a/app/src/main/java/com/poc/gctune/Main.java
++++ b/app/src/main/java/com/poc/gctune/Main.java
+@@ -174,9 +174,8 @@ public class Main extends ComponentActivity {
+             // Whitelist GC Tune in Doze and auto-grant WRITE_SECURE_SETTINGS as uid 1000
+             + "cmd deviceidle whitelist +com.poc.gctune >/dev/null 2>&1;"
+             + "pm grant com.poc.gctune android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1;"
+-            // Prevent silent self-update of Game Cube so the channel isn't patched unexpectedly
+-            + "pm disable com.vivo.gamecube/com.vivo.upgradelibrary.common.upgrademode.install.silenttiming.MyPackageInstallReceiver >/dev/null 2>&1;"
+-            + "cmd appops set com.vivo.gamecube REQUEST_INSTALL_PACKAGES deny >/dev/null 2>&1;"
++            // Do not disable Game Cube's update receiver or alter its install AppOp.
++            // Keeping the system component updateable is safer and avoids persistent side effects.
+             + "cmd appops set com.poc.gctune RUN_IN_BACKGROUND allow >/dev/null 2>&1;"
+             + "cmd appops set com.poc.gctune START_FOREGROUND allow >/dev/null 2>&1;"
+             // Auto-start native nav-bar assistant monitor if enabled by user
+@@ -3276,10 +3275,11 @@ public class Main extends ComponentActivity {
+                     }
+                 } catch (Throwable ignored) {
+                 }
+-                // force the launcher to re-read theme icons; done here, in the
+-                // app process — "settings put" in the channel NPEs in AppOps
++                // Remember the current style now, but do not touch secure settings yet.
++                // On first use the Game Cube daemon grants WRITE_SECURE_SETTINGS only
++                // after the channel is triggered. Toggling here was too early.
+                 pendingOldStyle = readIconsStyle();
+-                styleToggleOk = toggleIconsStyle();
++                styleToggleOk = false;
+                 final int fin = written;
+                 final int ferr = failed;
+                 h.post(new Runnable() {
+@@ -3361,65 +3361,37 @@ public class Main extends ComponentActivity {
+      */
+     private String iconsCommand() {
+         final StringBuilder sb = new StringBuilder();
+-        sb.append("COLOR=").append(String.format("#%06X", iconsColor & 0xFFFFFF)).append(";");
+         sb.append("SRC=").append(getExternalFilesDir(null).getAbsolutePath()).append("/icons;");
+         sb.append("TD=/data/bbkcore/theme;");
+         sb.append("LOCK=$TD/.icons_gctune_lock;");
+-        // Stale locks must die: the lock is a directory and the old "find
+-        // -mmin -delete" probe is not supported by every toybox build, which
+-        // left "предыдущая установка ещё идёт" hanging forever. Age is checked
+-        // with stat/date (both always available), stale (>3 min) is removed.
++        sb.append("if [ ! -d $TD ] || [ ! -w $TD ]; then echo THEME_DIR_UNWRITABLE; exit 1; fi;");
+         sb.append("if ! mkdir $LOCK 2>/dev/null; then ");
+         sb.append("ts=$(stat -c %Y $LOCK 2>/dev/null); now=$(date +%s); ");
+         sb.append("if [ -n \"$ts\" ] && [ $((now-ts)) -gt 180 ]; then ");
+-        sb.append("rm -rf $LOCK 2>/dev/null; mkdir $LOCK 2>/dev/null || { echo BUSY; exit 0; }; ");
+-        sb.append("else echo BUSY; exit 0; fi; fi;");
++        sb.append("rm -rf $LOCK 2>/dev/null; mkdir $LOCK 2>/dev/null || { echo BUSY; exit 1; }; ");
++        sb.append("else echo BUSY; exit 1; fi; fi;");
+         sb.append("trap 'rmdir $LOCK 2>/dev/null' EXIT;");
+-        // icons are rendered by the app into $SRC before this command runs.
+-        sb.append("echo SRC_ICONS=$(ls \"$SRC\" 2>/dev/null | wc -l);");
+-        // 1) stage the new icons first so nothing is half-swapped if we bail out
+-        sb.append("NEW=$TD/.icons_gctune_new;");
+-        sb.append("rm -rf $NEW 2>/dev/null; mkdir -p $NEW;");
+-        sb.append("for f in \"$SRC\"/*.png; do [ -f \"$f\" ] && cp \"$f\" $NEW/ 2>/dev/null; done;");
+-        sb.append("[ -n \"$(ls -A $NEW)\" ] || { echo NO_ICONS; rm -rf $NEW; exit 0; };");
+-        // 2) The launcher keys its icon cache on theme_icons_style_explore —
+-        // without a flip it keeps serving the OLD bitmaps for already-cached
+-        // apps and only "new" icons get recolored (that is why recoloring was
+-        // partial). Origin Icons purges the cache the same way: empty the icon
+-        // dir, flip the style around restarts, THEN install the icons and
+-        // restart once more. The user's own style value is restored at the end
+-        // (one more observer reload, now with the new icons in place).
+-        sb.append("OLD=$(settings get system theme_icons_style_explore 2>/dev/null);");
+-        sb.append("rm -rf $TD/icons 2>/dev/null;");
+-        sb.append("settings put system theme_icons_style_explore 1 >/dev/null 2>&1;");
+-        sb.append("settings put global theme_icons_style_explore 1 >/dev/null 2>&1;");
+-        sb.append("am force-stop com.bbk.launcher2;");
+-        sb.append("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; sleep 1;");
+-        sb.append("echo FLIP=$(settings get system theme_icons_style_explore 2>/dev/null);");
+-        sb.append("settings put system theme_icons_style_explore 2 >/dev/null 2>&1;");
+-        sb.append("settings put global theme_icons_style_explore 2 >/dev/null 2>&1;");
+-        sb.append("am force-stop com.bbk.launcher2;");
+-        sb.append("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; sleep 1;");
+-        sb.append("settings put system theme_icons_style_explore 1 >/dev/null 2>&1;");
+-        sb.append("settings put global theme_icons_style_explore 1 >/dev/null 2>&1;");
+-        sb.append("am force-stop com.bbk.launcher2;");
+-        sb.append("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; sleep 1;");
+-        // 4) install the new icons while the launcher just reloaded with an
+-        // empty theme dir, then bring it up for real
+-        sb.append("mkdir -p $TD/icons 2>/dev/null;");
+-        sb.append("for f in $NEW/*.png; do [ -f \"$f\" ] && cp \"$f\" $TD/icons/ 2>/dev/null; done;");
+-        sb.append("rm -rf $NEW;");
+-        sb.append("chmod -R 777 $TD/icons 2>/dev/null;");
++        sb.append("[ -d \"$SRC\" ] || { echo SOURCE_DIR_MISSING; exit 1; };");
++        sb.append("NEW=$TD/.icons_gctune_new; BAK=$TD/.icons_gctune_backup;");
++        sb.append("rm -rf $NEW; mkdir -p $NEW || { echo STAGE_CREATE_FAILED; exit 1; };");
++        sb.append("N=0; for f in \"$SRC\"/*.png; do [ -f \"$f\" ] || continue; ");
++        sb.append("cp \"$f\" $NEW/ || { rm -rf $NEW; echo COPY_FAILED; exit 1; }; N=$((N+1)); done;");
++        sb.append("[ $N -gt 0 ] || { rm -rf $NEW; echo NO_ICONS; exit 1; };");
++        sb.append("chmod 755 $NEW; chmod 644 $NEW/*.png 2>/dev/null;");
++        sb.append("rm -rf $BAK 2>/dev/null;");
++        sb.append("if [ -d $TD/icons ]; then mv $TD/icons $BAK || { rm -rf $NEW; echo BACKUP_FAILED; exit 1; }; fi;");
++        sb.append("if ! mv $NEW $TD/icons; then ");
++        sb.append("[ -d $BAK ] && mv $BAK $TD/icons 2>/dev/null; rm -rf $NEW; echo SWAP_FAILED; exit 1; fi;");
++        sb.append("chmod 755 $TD/icons 2>/dev/null; chmod 644 $TD/icons/*.png 2>/dev/null;");
+         sb.append("restorecon -RF $TD/icons 2>/dev/null;");
+-        sb.append("N=$(ls $TD/icons 2>/dev/null | wc -l);");
+-        sb.append("if [ -n \"$OLD\" ] && [ \"$OLD\" != null ]; then ");
+-        sb.append("settings put system theme_icons_style_explore \"$OLD\" >/dev/null 2>&1;");
+-        sb.append("settings put global theme_icons_style_explore \"$OLD\" >/dev/null 2>&1; fi;");
+-        sb.append("am force-stop com.bbk.launcher2;");
++        sb.append("APPLIED_N=$(ls $TD/icons/*.png 2>/dev/null | wc -l);");
++        sb.append("if [ \"$APPLIED_N\" -lt 1 ]; then rm -rf $TD/icons; ");
++        sb.append("[ -d $BAK ] && mv $BAK $TD/icons 2>/dev/null; echo VERIFY_FAILED; exit 1; fi;");
++        // One launcher restart only. Previous code restarted it three times while
++        // toggling style values from the privileged shell, before copying icons.
++        sb.append("am force-stop com.bbk.launcher2 2>/dev/null;");
+         sb.append("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1;");
+-        sb.append("sleep 2;");
+-        sb.append("echo APPLIED_ICONS=$N;");
+-        sb.append("echo APPLIED;");
++        sb.append("sleep 1; echo APPLIED_ICONS=$APPLIED_N; echo APPLIED;");
+         return sb.toString();
+     }
+ 
+@@ -3435,7 +3407,13 @@ public class Main extends ComponentActivity {
+     private void iconsResult(boolean ok, Entry e) {
+-        // the launcher restarts finished — give the user's own style back
++        String resultText = (ok && e != null && e.out != null) ? e.out : "";
++        // The channel's first successful invocation grants WRITE_SECURE_SETTINGS.
++        // Do the cache-busting style flip only after that grant, and restore the
++        // user's previous style immediately afterwards.
++        if (ok && resultText.contains("APPLIED") && pendingOldStyle != null) {
++            styleToggleOk = toggleIconsStyle();
++        }
+         if (pendingOldStyle != null) {
+             restoreIconsStyle(pendingOldStyle);
+             pendingOldStyle = null;
+@@ -3449,6 +3427,13 @@ public class Main extends ComponentActivity {
+             iconsStatus("Нет перекрашенных иконок — повторите", Ui.ERROR);
+         } else if (out.contains("BUSY")) {
+             iconsStatus("Предыдущая установка ещё идёт — подождите и повторите", Ui.ERROR);
++        } else if (out.contains("THEME_DIR_UNWRITABLE")) {
++            iconsStatus("Нет доступа к /data/bbkcore/theme — прошивка не разрешила запись", Ui.ERROR);
++        } else if (out.contains("SOURCE_DIR_MISSING")) {
++            iconsStatus("Не найдена папка с подготовленными иконками", Ui.ERROR);
++        } else if (out.contains("COPY_FAILED") || out.contains("BACKUP_FAILED")
++                || out.contains("SWAP_FAILED") || out.contains("VERIFY_FAILED")) {
++            iconsStatus("Не удалось заменить набор иконок; старый набор восстановлен. Подробности в Shell", Ui.ERROR);
+         } else if (out.contains("APPLIED")) {
+@@ -4680,12 +4665,23 @@ public class Main extends ComponentActivity {
+     private String buildSettingsDeployCommand(String stagedZip, String settingsAction, String marker) {
+-        String head = (stagedZip == null)
+-                ? "rm -f /data/bbkcore/theme/com.android.settings; "
+-                : "rm -f /data/bbkcore/theme/com.android.settings "
+-                + "&& cp '" + stagedZip + "' /data/bbkcore/theme/com.android.settings "
+-                + "&& chmod 644 /data/bbkcore/theme/com.android.settings "
+-                + "&& rm -f '" + stagedZip + "'; ";
++        final String target = "/data/bbkcore/theme/com.android.settings";
++        final String backup = "/data/bbkcore/theme/com.android.settings.gctune.bak";
++        final String temp = "/data/bbkcore/theme/.com.android.settings.gctune.new";
++        String head;
++        if (stagedZip == null) {
++            head = "if [ -f '" + target + "' ]; then cp '" + target + "' '" + backup
++                    + "' 2>/dev/null; rm -f '" + target + "'; fi; ";
++        } else {
++            head = "rm -f '" + temp + "'; "
++                    + "cp '" + stagedZip + "' '" + temp + "' || { echo SETTINGS_STAGE_COPY_FAILED; exit 1; }; "
++                    + "chmod 644 '" + temp + "' || { rm -f '" + temp + "'; echo SETTINGS_STAGE_CHMOD_FAILED; exit 1; }; "
++                    + "if [ -f '" + target + "' ]; then cp '" + target + "' '" + backup + "' 2>/dev/null; fi; "
++                    + "mv '" + temp + "' '" + target + "' || { "
++                    + "[ -f '" + backup + "' ] && cp '" + backup + "' '" + target + "' 2>/dev/null; "
++                    + "rm -f '" + temp + "'; echo SETTINGS_DEPLOY_FAILED; exit 1; }; "
++                    + "rm -f '" + stagedZip + "'; ";
++        }
+         return head + "am force-stop com.android.settings 2>/dev/null; sleep 0.3; "
+                 + "am start -a " + settingsAction + " >/dev/null 2>&1; echo " + marker + ";";
+@@ -5113,6 +5109,10 @@ public class Main extends ComponentActivity {
+                 setAboutImgStatus("Выполнено: " + out.replace("\n", " "), Ui.TEXT);
++            } else if (out.contains("SETTINGS_STAGE_COPY_FAILED")
++                || out.contains("SETTINGS_STAGE_CHMOD_FAILED")
++                || out.contains("SETTINGS_DEPLOY_FAILED")) {
++                setAboutImgStatus("Не удалось заменить тему Settings; прежний файл сохранён в резервной копии", Ui.ERROR);
+         } else {
+@@ -5130,6 +5130,10 @@ public class Main extends ComponentActivity {
+         } else if (out.contains("SETTINGS_RESET")) {
+             stStatus("Цвета Настроек сброшены на сток.", Ui.MUTED);
+             toast("Цвета сброшены");
++        } else if (out.contains("SETTINGS_STAGE_COPY_FAILED")
++                || out.contains("SETTINGS_STAGE_CHMOD_FAILED")
++                || out.contains("SETTINGS_DEPLOY_FAILED")) {
++            stStatus("Не удалось заменить тему Settings; прежний файл сохранён в резервной копии", Ui.ERROR);
+         } else {
+             stStatus("Команда выполнена — проверьте системные Настройки", Ui.TEXT);
+         }
+diff --git a/nav_assist/NavAssistDaemon.java b/nav_assist/NavAssistDaemon.java
+index f063560..102dd9c 100644
+--- a/nav_assist/NavAssistDaemon.java
++++ b/nav_assist/NavAssistDaemon.java
+@@ -109,8 +109,19 @@ public class NavAssistDaemon {
+                 if (target == null || target.isEmpty() || "system".equals(target)) {
+                     execDetached(new String[]{"input", "keyevent", "219"}, "system");
+                 } else {
++                    // Some apps (including assistant-style chat apps) expose a
++                    // normal launcher Activity but no ACTION_ASSIST Activity.
++                    // Try the selected assist component first; then fall back to
++                    // opening the app itself instead of silently doing nothing.
++                    String pkg = target;
++                    int slash = target.indexOf('/');
++                    if (slash > 0) pkg = target.substring(0, slash);
+                     execDetached(new String[]{
+-                            "am", "start", "-a", "android.intent.action.ASSIST", "-n", target
++                            "sh", "-c",
++                            "am start -a android.intent.action.ASSIST -n \"$1\" >/dev/null 2>&1; "
++                                    + "r=$?; if [ $r -ne 0 ]; then "
++                                    + "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p \"$2\" >/dev/null 2>&1; fi",
++                            "gct-nav", target, pkg
+                     }, target);
+                 }
+             } catch (Throwable t) {
