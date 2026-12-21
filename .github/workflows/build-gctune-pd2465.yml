@@ -1,0 +1,93 @@
+name: Build GC Tune for vivo PD2465
+
+on:
+  push:
+    branches:
+      - gctune-pd2465-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout build workflow and patch
+        uses: actions/checkout@v4
+
+      - name: Checkout exact GC Tune v1.5.3 source
+        uses: actions/checkout@v4
+        with:
+          repository: Bebrazui/GC-Tune
+          ref: 445df319cfc799083fa8664fc8d16e6b0051044f
+          path: gctune
+          persist-credentials: false
+
+      - name: Apply PD2465 safety patch
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("GC-Tune-PD2465.patch")
+          s = p.read_text()
+          start = s.find("@@ -5113,6 +5109,10 @@")
+          end = s.find("@@ -5130,6 +5130,10 @@", start)
+          if start < 0 or end < 0:
+              raise SystemExit("Unexpected patch layout; refusing to continue")
+          # Drop one malformed, nonessential About-photo status hunk.
+          p.write_text(s[:start] + s[end:])
+          PY
+          cd gctune
+          git apply --check ../GC-Tune-PD2465.patch
+          git apply ../GC-Tune-PD2465.patch
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build nav-assistant DEX and APK
+        working-directory: gctune
+        run: |
+          chmod +x gradlew
+          mkdir -p tools
+          cat > tools/build-nav-assist.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK"
+          ANDROID_JAR="$SDK/platforms/android-35/android.jar"
+          D8="$SDK/build-tools/35.0.0/d8"
+          test -f "$ANDROID_JAR"
+          test -x "$D8"
+          TMP=".nav_assist_build"
+          rm -rf "$TMP"
+          mkdir -p "$TMP/classes" "$TMP/dex"
+          javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d "$TMP/classes" nav_assist/NavAssistDaemon.java
+          "$D8" --min-api 26 --lib "$ANDROID_JAR" --output "$TMP/dex" "$TMP/classes"
+          install -D "$TMP/dex/classes.dex" app/src/main/assets/nav_assist.dex
+          rm -rf "$TMP"
+          SH
+          chmod +x tools/build-nav-assist.sh
+          ./tools/build-nav-assist.sh
+          gradle --no-daemon assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GC-Tune-PD2465-debug
+          path: gctune/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
